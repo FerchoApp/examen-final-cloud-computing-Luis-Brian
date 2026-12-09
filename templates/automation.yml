@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 6 - Automatizacion y Escalabilidad Programada. Dos acciones
+  programadas de incremento y dos de reduccion sobre el Auto Scaling Group.
+  La version 2 del Launch Template se activa con el parametro AppVersion
+  del stack ALB-ASG (ver README).
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: Brian-Alvarez-Luis-Galindo
+    Description: Sufijo de nomenclatura de los recursos.
+  TimeZone:
+    Type: String
+    Default: America/Bogota
+  AppVersion:
+    Type: String
+    Default: '1'
+    Description: Version activa de la aplicacion (solo informativo en los Outputs).
+  # Expresiones cron: minuto hora dia-mes mes dia-semana (en la zona horaria anterior)
+  ScaleUp1Cron:
+    Type: String
+    Default: '0 8 * * *'
+  ScaleUp2Cron:
+    Type: String
+    Default: '0 12 * * *'
+  ScaleDown1Cron:
+    Type: String
+    Default: '0 14 * * *'
+  ScaleDown2Cron:
+    Type: String
+    Default: '0 18 * * *'
+
+Resources:
+  ScaleUp1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: '${NamePrefix}-ASGName'
+      Recurrence: !Ref ScaleUp1Cron
+      TimeZone: !Ref TimeZone
+      MinSize: 2
+      MaxSize: 4
+      DesiredCapacity: 3
+
+  ScaleUp2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: '${NamePrefix}-ASGName'
+      Recurrence: !Ref ScaleUp2Cron
+      TimeZone: !Ref TimeZone
+      MinSize: 2
+      MaxSize: 4
+      DesiredCapacity: 4
+
+  ScaleDown1:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: '${NamePrefix}-ASGName'
+      Recurrence: !Ref ScaleDown1Cron
+      TimeZone: !Ref TimeZone
+      MinSize: 2
+      MaxSize: 4
+      DesiredCapacity: 3
+
+  ScaleDown2:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !ImportValue
+        Fn::Sub: '${NamePrefix}-ASGName'
+      Recurrence: !Ref ScaleDown2Cron
+      TimeZone: !Ref TimeZone
+      MinSize: 2
+      MaxSize: 4
+      DesiredCapacity: 2
+
+Outputs:
+  AutoScalingGroupName:
+    Description: ASG al que se aplican las acciones programadas
+    Value: !Sub 'ASG-${NamePrefix}'
+  ScaleUp1Action:
+    Description: Accion programada de incremento 1 (capacidad deseada 3)
+    Value: !Ref ScaleUp1
+  ScaleUp2Action:
+    Description: Accion programada de incremento 2 (capacidad deseada 4)
+    Value: !Ref ScaleUp2
+  ScaleDown1Action:
+    Description: Accion programada de reduccion 1 (capacidad deseada 3)
+    Value: !Ref ScaleDown1
+  ScaleDown2Action:
+    Description: Accion programada de reduccion 2 (capacidad deseada 2)
+    Value: !Ref ScaleDown2
+  ActiveAppVersion:
+    Description: Version de la aplicacion con la que se desplego el Launch Template
+    Value: !Ref AppVersion
