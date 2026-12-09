@@ -1,0 +1,165 @@
+name: Deploy
+
+# Solo se despliega desde main: por push (merge de un PR) o manualmente.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'templates/**'
+      - 'app/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Evita que deploy y destroy corran al mismo tiempo
+concurrency:
+  group: aws-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  NAME_PREFIX: Brian-Alvarez-Luis-Galindo
+  BUCKET_PREFIX: cc-brian-alvarez-luis-galindo
+  INSTANCE_TYPE: t3.micro
+  # Cambiar a "2" (por Pull Request) para crear la version 2 del Launch Template
+  APP_VERSION: "1"
+  # Acciones programadas (hora de Colombia). Ajustar para ver su ejecucion.
+  CRON_UP_1: "0 8 * * *"
+  CRON_UP_2: "0 12 * * *"
+  CRON_DOWN_1: "0 14 * * *"
+  CRON_DOWN_2: "0 18 * * *"
+  TAGS: Proyecto=ExamenFinal-CloudComputing Autores=Brian-Alvarez-Luis-Galindo Universidad=UFPSO
+
+jobs:
+  deploy:
+    name: Deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: aws-prod
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Validar templates de CloudFormation
+        run: |
+          for f in templates/*.yml; do
+            aws cloudformation validate-template --template-body "file://$f" > /dev/null
+            echo "OK  $f"
+          done
+
+      - name: Deploy S3 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "S3-$NAME_PREFIX" \
+            --template-file templates/s3.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" BucketPrefix="$BUCKET_PREFIX" \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      - name: Subir aplicacion y crear estructura del bucket
+        run: |
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "S3-$NAME_PREFIX" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
+          echo "Bucket: $BUCKET"
+          (cd app && zip -r ../app.zip .)
+          aws s3 cp app.zip "s3://$BUCKET/app/app.zip"
+          aws s3api put-object --bucket "$BUCKET" --key logs/deploy/ > /dev/null
+          aws s3api put-object --bucket "$BUCKET" --key logs/debug/ > /dev/null
+          aws s3 ls "s3://$BUCKET/" --recursive
+
+      - name: Deploy IAM Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "IAM-$NAME_PREFIX" \
+            --template-file templates/iam.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy Security Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "SecurityGroups-$NAME_PREFIX" \
+            --template-file templates/security.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy EC2 Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "EC2-$NAME_PREFIX" \
+            --template-file templates/ec2.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" InstanceType="$INSTANCE_TYPE" \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      - name: Verificar sitio web de la EC2
+        continue-on-error: true
+        run: |
+          URL=$(aws cloudformation describe-stacks --stack-name "EC2-$NAME_PREFIX" \
+            --query "Stacks[0].Outputs[?OutputKey=='StatusURL'].OutputValue" --output text)
+          for i in $(seq 1 30); do
+            if curl -sf "$URL" > /dev/null; then echo "Sitio disponible: $URL"; exit 0; fi
+            echo "Esperando $URL ($i/30)"; sleep 10
+          done
+          echo "El sitio aun no responde"; exit 1
+
+      - name: Deploy ALB-ASG Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "ALB-ASG-$NAME_PREFIX" \
+            --template-file templates/alb-asg.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" InstanceType="$INSTANCE_TYPE" AppVersion="$APP_VERSION" \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      - name: Deploy Automation Stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "Automation-$NAME_PREFIX" \
+            --template-file templates/automation.yml \
+            --parameter-overrides NamePrefix="$NAME_PREFIX" AppVersion="$APP_VERSION" \
+              ScaleUp1Cron="$CRON_UP_1" ScaleUp2Cron="$CRON_UP_2" \
+              ScaleDown1Cron="$CRON_DOWN_1" ScaleDown2Cron="$CRON_DOWN_2" \
+            --tags $TAGS \
+            --no-fail-on-empty-changeset
+
+      # Si el ASG cambio de version de Launch Template, reemplaza las
+      # instancias (incluido el Warm Pool) por instancias de la nueva version.
+      - name: Actualizar instancias a la nueva version del Launch Template
+        run: |
+          ASG="ASG-$NAME_PREFIX"
+          LT_VERSION=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+            --query "AutoScalingGroups[0].LaunchTemplate.Version" --output text)
+          OLD=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
+            --query "length(AutoScalingGroups[0].Instances[?LaunchTemplate.Version!='$LT_VERSION'])" --output text)
+          echo "Version activa del Launch Template: $LT_VERSION | Instancias con otra version: $OLD"
+          if [ "$OLD" != "0" ]; then
+            aws autoscaling start-instance-refresh --auto-scaling-group-name "$ASG" \
+              --preferences '{"MinHealthyPercentage":50,"InstanceWarmup":120}' \
+              || echo "Ya hay un instance refresh en curso"
+          fi
+
+      - name: Resumen de Outputs
+        if: always()
+        run: |
+          for s in S3 IAM SecurityGroups EC2 ALB-ASG Automation; do
+            echo "### $s-$NAME_PREFIX" >> "$GITHUB_STEP_SUMMARY"
+            echo '| Output | Valor |' >> "$GITHUB_STEP_SUMMARY"
+            echo '|---|---|' >> "$GITHUB_STEP_SUMMARY"
+            aws cloudformation describe-stacks --stack-name "$s-$NAME_PREFIX" \
+              --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output text 2>/dev/null \
+              | awk -F'\t' '{print "| "$1" | "$2" |"}' >> "$GITHUB_STEP_SUMMARY" || true
+          done
