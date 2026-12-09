@@ -1,0 +1,160 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 4 - EC2 Estatica. Instancia Amazon Linux 2023 con Elastic IP que
+  descarga la aplicacion desde S3, la publica con Apache y sube los logs
+  de despliegue y depuracion a S3.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: Brian-Alvarez-Luis-Galindo
+    Description: Sufijo de nomenclatura de los recursos.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small]
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI mas reciente de Amazon Linux 2023 (se resuelve desde SSM).
+
+Resources:
+  # La EIP se crea antes que la instancia para poder pasar su IP al UserData
+  ElasticIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub 'EIP-${NamePrefix}'
+
+  StaticInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !ImportValue
+        Fn::Sub: '${NamePrefix}-PublicSubnetA'
+      SecurityGroupIds:
+        - !ImportValue
+          Fn::Sub: '${NamePrefix}-EC2SG'
+      IamInstanceProfile: !ImportValue
+        Fn::Sub: '${NamePrefix}-InstanceProfileName'
+      Tags:
+        - Key: Name
+          Value: !Sub 'EC2-${NamePrefix}'
+        - Key: Rol
+          Value: EC2-Estatica
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            # ============ Variables inyectadas por CloudFormation ============
+            BUCKET="${BucketName}"
+            REGION="${AWS::Region}"
+            EIP="${ElasticIP}"
+            ROLE="EC2-Estatica"
+            APP_VERSION="1"
+            STACK="${AWS::StackName}"
+
+            DEPLOY_LOG=/var/log/app-deploy.log
+            DEBUG_LOG=/var/log/app-debug.log
+            WEB=/var/www/html
+
+            # Todo lo que pasa en el script (comandos y salida) va al log de debug
+            exec > >(tee -a "$DEBUG_LOG") 2>&1
+            set -x
+
+            log() { echo "$(date '+%Y-%m-%d %H:%M:%S %Z') [$1] $2" | tee -a "$DEPLOY_LOG"; }
+
+            # ---- Metadatos de la instancia (IMDSv2) ----
+            TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+            md() { curl -s -H "X-aws-ec2-metadata-token: $TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+            IID=$(md instance-id)
+            AZ=$(md placement/availability-zone)
+            PRIV_IP=$(md local-ipv4)
+            TS=$(date -u +%Y%m%dT%H%M%SZ)
+
+            upload_logs() {
+              log INFO "Subiendo logs a s3://$BUCKET/logs/"
+              aws s3 cp "$DEPLOY_LOG" "s3://$BUCKET/logs/deploy/ec2-estatica-$IID-$TS.log" --region "$REGION"
+              aws s3 cp "$DEBUG_LOG"  "s3://$BUCKET/logs/debug/ec2-estatica-$IID-$TS.log"  --region "$REGION"
+            }
+            trap upload_logs EXIT
+
+            log INFO "===== Inicio de despliegue ====="
+            log INFO "Stack: $STACK | Rol: $ROLE | Version app: $APP_VERSION"
+            log INFO "Instance ID: $IID | AZ: $AZ | IP privada: $PRIV_IP"
+
+            # ---- Esperar a que la Elastic IP quede asociada ----
+            PUB_IP=""
+            for i in $(seq 1 36); do
+              PUB_IP=$(md public-ipv4)
+              [ "$PUB_IP" = "$EIP" ] && break
+              log INFO "Esperando Elastic IP ($EIP). IP publica actual: $PUB_IP"
+              sleep 5
+            done
+            log INFO "IP publica: $PUB_IP | Elastic IP esperada: $EIP"
+
+            # ---- Instalar Apache ----
+            log INFO "Instalando httpd y unzip"
+            dnf install -y httpd unzip || { log ERROR "Fallo la instalacion de paquetes"; exit 1; }
+            systemctl enable --now httpd
+            log INFO "Apache iniciado"
+
+            # ---- Descargar y publicar la aplicacion ----
+            log INFO "Descargando s3://$BUCKET/app/app.zip"
+            aws s3 cp "s3://$BUCKET/app/app.zip" /tmp/app.zip --region "$REGION" || { log ERROR "No se pudo descargar app.zip"; exit 1; }
+            unzip -o /tmp/app.zip -d "$WEB" || { log ERROR "No se pudo descomprimir app.zip"; exit 1; }
+            log INFO "Aplicacion publicada en $WEB"
+
+            # ---- Informacion de la instancia para la web ----
+            NOW=$(date '+%Y-%m-%d %H:%M:%S %Z')
+            cat > "$WEB/info.json" <<EOF
+            {"instanceId":"$IID","az":"$AZ","privateIp":"$PRIV_IP","publicIp":"$PUB_IP","elasticIp":"$EIP","role":"$ROLE","version":"$APP_VERSION","deployedAt":"$NOW"}
+            EOF
+            cat > "$WEB/status.html" <<EOF
+            <!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Status - $IID</title>
+            <style>body{font-family:sans-serif;margin:40px}td,th{border:1px solid #ccc;padding:6px 12px;text-align:left}table{border-collapse:collapse}</style></head>
+            <body><h1>Estado del despliegue</h1><table>
+            <tr><th>Rol</th><td>$ROLE</td></tr>
+            <tr><th>Instance ID</th><td>$IID</td></tr>
+            <tr><th>Zona de disponibilidad</th><td>$AZ</td></tr>
+            <tr><th>IP privada</th><td>$PRIV_IP</td></tr>
+            <tr><th>IP publica</th><td>$PUB_IP</td></tr>
+            <tr><th>Elastic IP</th><td>$EIP</td></tr>
+            <tr><th>Version de la app</th><td>$APP_VERSION</td></tr>
+            <tr><th>Bucket</th><td>$BUCKET</td></tr>
+            <tr><th>Fecha de despliegue</th><td>$NOW</td></tr>
+            </table></body></html>
+            EOF
+            chown -R apache:apache "$WEB"
+
+            # ---- Verificacion local ----
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/)
+            log INFO "Verificacion local HTTP: $CODE"
+            log INFO "===== Despliegue finalizado ====="
+          - BucketName: !ImportValue
+              Fn::Sub: '${NamePrefix}-BucketName'
+
+  EIPAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIP.AllocationId
+      InstanceId: !Ref StaticInstance
+
+Outputs:
+  InstanceId:
+    Description: ID de la instancia EC2 estatica
+    Value: !Ref StaticInstance
+  ElasticIP:
+    Description: Direccion IP publica estatica
+    Value: !Ref ElasticIP
+  WebURL:
+    Description: Sitio web
+    Value: !Sub 'http://${ElasticIP}/'
+  StatusURL:
+    Description: Pagina de estado
+    Value: !Sub 'http://${ElasticIP}/status.html'
+  AvailabilityZone:
+    Value: !GetAtt StaticInstance.AvailabilityZone
