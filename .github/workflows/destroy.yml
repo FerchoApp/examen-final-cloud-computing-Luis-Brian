@@ -1,0 +1,93 @@
+name: Destroy
+
+# Solo manual, desde main y con confirmacion escrita.
+on:
+  workflow_dispatch:
+    inputs:
+      confirmacion:
+        description: 'Escriba DESTRUIR para eliminar toda la infraestructura'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  NAME_PREFIX: Brian-Alvarez-Luis-Galindo
+
+jobs:
+  destroy:
+    name: Destroy
+    if: github.ref == 'refs/heads/main' && inputs.confirmacion == 'DESTRUIR'
+    runs-on: ubuntu-latest
+    environment: aws-prod
+
+    steps:
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Orden inverso al despliegue: primero los stacks que importan valores
+      # de otros, para que ningun Export quede en uso al borrarlo.
+      - name: Delete Automation Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "Automation-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "Automation-$NAME_PREFIX"
+          echo "Automation-$NAME_PREFIX eliminado"
+
+      - name: Delete ALB-ASG Stack
+        run: |
+          # Si hay un instance refresh en curso, se cancela para no bloquear el borrado
+          aws autoscaling cancel-instance-refresh --auto-scaling-group-name "ASG-$NAME_PREFIX" 2>/dev/null || true
+          aws cloudformation delete-stack --stack-name "ALB-ASG-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "ALB-ASG-$NAME_PREFIX"
+          echo "ALB-ASG-$NAME_PREFIX eliminado"
+
+      - name: Delete EC2 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "EC2-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "EC2-$NAME_PREFIX"
+          echo "EC2-$NAME_PREFIX eliminado"
+
+      - name: Delete Security Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "SecurityGroups-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "SecurityGroups-$NAME_PREFIX"
+          echo "SecurityGroups-$NAME_PREFIX eliminado"
+
+      - name: Delete IAM Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "IAM-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "IAM-$NAME_PREFIX"
+          echo "IAM-$NAME_PREFIX eliminado"
+
+      # CloudFormation no puede borrar un bucket con objetos
+      - name: Vaciar bucket S3
+        run: |
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "S3-$NAME_PREFIX" \
+            --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text 2>/dev/null || true)
+          if [ -n "$BUCKET" ] && [ "$BUCKET" != "None" ]; then
+            aws s3 rm "s3://$BUCKET" --recursive
+            echo "Bucket $BUCKET vaciado"
+          else
+            echo "El stack S3 no existe, nada que vaciar"
+          fi
+
+      - name: Delete S3 Stack
+        run: |
+          aws cloudformation delete-stack --stack-name "S3-$NAME_PREFIX"
+          aws cloudformation wait stack-delete-complete --stack-name "S3-$NAME_PREFIX"
+          echo "S3-$NAME_PREFIX eliminado"
+
+      - name: Verificar que no quedan stacks del proyecto
+        run: |
+          aws cloudformation list-stacks \
+            --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE DELETE_FAILED \
+            --query "StackSummaries[?contains(StackName, '$NAME_PREFIX')].[StackName,StackStatus]" --output table
