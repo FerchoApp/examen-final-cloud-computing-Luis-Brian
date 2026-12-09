@@ -1,0 +1,4 @@
+app.zip
+*.zip
+.DS_Store
+.env

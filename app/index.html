@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloudComputing Electiva S.A.</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <h1>CloudComputing Electiva S.A.</h1>
+    <p>Infraestructura como Código con CloudFormation y GitHub Actions</p>
+    <span id="version" class="badge">Versión ...</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Instancia que respondió esta solicitud</h2>
+      <table>
+        <tr><th>Origen</th><td id="role">-</td></tr>
+        <tr><th>Instance ID</th><td id="instanceId">-</td></tr>
+        <tr><th>Zona de disponibilidad</th><td id="az">-</td></tr>
+        <tr><th>IP privada</th><td id="privateIp">-</td></tr>
+        <tr><th>IP pública</th><td id="publicIp">-</td></tr>
+        <tr><th>Fecha de despliegue</th><td id="deployedAt">-</td></tr>
+      </table>
+      <p class="hint">Si entra por el Load Balancer, recargue la página: el Instance ID y la zona cambian según la instancia que atienda.</p>
+      <p><a href="status.html">Ver status.html</a></p>
+    </section>
+  </main>
+
+  <footer>
+    Examen Final Cloud Computing · UFPSO · Brian Matheo Alvarez Pacheco y Luis Galindo
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
