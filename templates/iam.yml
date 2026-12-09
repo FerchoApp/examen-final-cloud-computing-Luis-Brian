@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 2 - IAM Security. Politica de minimo privilegio, rol para EC2 e
+  Instance Profile para descargar la aplicacion y subir logs a S3.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: Brian-Alvarez-Luis-Galindo
+    Description: Sufijo de nomenclatura de los recursos.
+
+Resources:
+  S3AccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub 'Policy-S3-${NamePrefix}'
+      Description: Permite leer app/ y escribir en logs/ del bucket del proyecto, nada mas.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DescargarAplicacion
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub
+              - '${BucketArn}/app/*'
+              - BucketArn: !ImportValue
+                  Fn::Sub: '${NamePrefix}-BucketArn'
+          - Sid: SubirLogs
+            Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub
+              - '${BucketArn}/logs/*'
+              - BucketArn: !ImportValue
+                  Fn::Sub: '${NamePrefix}-BucketArn'
+          # Necesario para el Warm Pool: la instancia avisa al ASG que su
+          # UserData termino. Limitado al ASG del proyecto.
+          - Sid: CompletarLifecycleHookDelASG
+            Effect: Allow
+            Action: autoscaling:CompleteLifecycleAction
+            Resource: !Sub 'arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/ASG-${NamePrefix}'
+
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'Role-EC2-${NamePrefix}'
+      Description: Rol que asumen las instancias EC2 del proyecto
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref S3AccessPolicy
+      Tags:
+        - Key: Name
+          Value: !Sub 'Role-EC2-${NamePrefix}'
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub 'Profile-EC2-${NamePrefix}'
+      Roles:
+        - !Ref EC2Role
+
+Outputs:
+  PolicyArn:
+    Description: ARN de la politica S3
+    Value: !Ref S3AccessPolicy
+  RoleName:
+    Description: Nombre del rol IAM
+    Value: !Ref EC2Role
+  RoleArn:
+    Description: ARN del rol IAM
+    Value: !GetAtt EC2Role.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-EC2RoleArn'
+  InstanceProfileName:
+    Description: Nombre del Instance Profile
+    Value: !Ref EC2InstanceProfile
+    Export:
+      Name: !Sub '${NamePrefix}-InstanceProfileName'
+  InstanceProfileArn:
+    Description: ARN del Instance Profile
+    Value: !GetAtt EC2InstanceProfile.Arn

@@ -1,0 +1,174 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 3 - Security. Red base (VPC, 2 subredes publicas en AZ distintas,
+  Internet Gateway) y Security Groups de la EC2 publica, del ALB y de las
+  instancias del Auto Scaling Group.
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: Brian-Alvarez-Luis-Galindo
+    Description: Sufijo de nomenclatura de los recursos.
+  VpcCidr:
+    Type: String
+    Default: 10.20.0.0/16
+  SubnetACidr:
+    Type: String
+    Default: 10.20.1.0/24
+  SubnetBCidr:
+    Type: String
+    Default: 10.20.2.0/24
+
+Resources:
+  # ---------------- Red ----------------
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'VPC-${NamePrefix}'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub 'IGW-${NamePrefix}'
+
+  IGWAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref SubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Publica-A-${NamePrefix}'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref SubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub 'Subnet-Publica-B-${NamePrefix}'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub 'RT-Publica-${NamePrefix}'
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IGWAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  SubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # ---------------- Security Groups ----------------
+  EC2PublicSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub 'SG-EC2-${NamePrefix}'
+      GroupDescription: EC2 estatica - HTTP publico
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: HTTP desde Internet
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-EC2-${NamePrefix}'
+
+  ALBSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub 'SG-ALB-${NamePrefix}'
+      GroupDescription: Application Load Balancer - HTTP publico
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: HTTP desde Internet
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-ALB-${NamePrefix}'
+
+  # Las instancias del ASG solo aceptan trafico que venga del ALB
+  ASGInstancesSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub 'SG-ASG-${NamePrefix}'
+      GroupDescription: Instancias del ASG - HTTP solo desde el ALB
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: HTTP solo desde el Security Group del ALB
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref ALBSG
+      Tags:
+        - Key: Name
+          Value: !Sub 'SG-ASG-${NamePrefix}'
+
+Outputs:
+  VpcId:
+    Value: !Ref VPC
+    Export:
+      Name: !Sub '${NamePrefix}-VpcId'
+  PublicSubnetA:
+    Value: !Ref PublicSubnetA
+    Export:
+      Name: !Sub '${NamePrefix}-PublicSubnetA'
+  PublicSubnetB:
+    Value: !Ref PublicSubnetB
+    Export:
+      Name: !Sub '${NamePrefix}-PublicSubnetB'
+  EC2SecurityGroupId:
+    Description: Security Group de la EC2 publica
+    Value: !Ref EC2PublicSG
+    Export:
+      Name: !Sub '${NamePrefix}-EC2SG'
+  ALBSecurityGroupId:
+    Description: Security Group del ALB
+    Value: !Ref ALBSG
+    Export:
+      Name: !Sub '${NamePrefix}-ALBSG'
+  ASGSecurityGroupId:
+    Description: Security Group de las instancias del ASG
+    Value: !Ref ASGInstancesSG
+    Export:
+      Name: !Sub '${NamePrefix}-ASGSG'
