@@ -1,0 +1,88 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Stack 1 - S3 Storage. Bucket privado para la aplicacion web (app/)
+  y los logs de despliegue (logs/deploy/) y depuracion (logs/debug/).
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: Brian-Alvarez-Luis-Galindo
+    Description: Sufijo de nomenclatura de los recursos (nombres de los integrantes).
+  BucketPrefix:
+    Type: String
+    Default: cc-brian-alvarez-luis-galindo
+    AllowedPattern: '^[a-z0-9-]{3,40}$'
+    Description: Prefijo del bucket en minusculas. Se le agrega el ID de la cuenta para que sea unico.
+
+Resources:
+  AppBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub '${BucketPrefix}-${AWS::AccountId}'
+      # Bloquea cualquier acceso publico a los objetos
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      # Las ACL quedan deshabilitadas: el dueno del bucket controla todo
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Cifrado en reposo
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # Los logs se eliminan solos despues de 30 dias
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpirarLogs
+            Status: Enabled
+            Prefix: logs/
+            ExpirationInDays: 30
+      Tags:
+        - Key: Name
+          Value: !Sub 'S3-${NamePrefix}'
+
+  # Solo se acepta trafico cifrado (HTTPS) hacia el bucket
+  AppBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AppBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenegarTraficoSinTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt AppBucket.Arn
+              - !Sub '${AppBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+Outputs:
+  BucketName:
+    Description: Nombre del bucket
+    Value: !Ref AppBucket
+    Export:
+      Name: !Sub '${NamePrefix}-BucketName'
+  BucketArn:
+    Description: ARN del bucket
+    Value: !GetAtt AppBucket.Arn
+    Export:
+      Name: !Sub '${NamePrefix}-BucketArn'
+  AppPrefix:
+    Description: Ruta del .zip de la aplicacion
+    Value: !Sub 's3://${AppBucket}/app/'
+  DeployLogsPrefix:
+    Description: Ruta de los logs de despliegue
+    Value: !Sub 's3://${AppBucket}/logs/deploy/'
+  DebugLogsPrefix:
+    Description: Ruta de los logs de depuracion
+    Value: !Sub 's3://${AppBucket}/logs/debug/'
