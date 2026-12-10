@@ -24,7 +24,7 @@ env:
   BUCKET_PREFIX: cc-brian-alvarez-luis-galindo
   INSTANCE_TYPE: t3.micro
   # Cambiar a "2" (por Pull Request) para crear la version 2 del Launch Template
-  APP_VERSION: "1"
+  APP_VERSION: "2"
   # Acciones programadas (hora de Colombia). Ajustar para ver su ejecucion.
   CRON_UP_1: "0 8 * * *"
   CRON_UP_2: "0 12 * * *"
